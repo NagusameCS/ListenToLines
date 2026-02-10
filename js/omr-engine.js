@@ -671,14 +671,14 @@ function yToPitch(cy, system) {
 
     if (isBassClef) {
         // Bass clef: middle line (3rd line) = D3
-        return stepsFromReference(steps, 'D', 3);
+        return stepsFromReference(steps, 'D', 3, staffIndex);
     } else {
         // Treble clef: middle line (3rd line) = B4
-        return stepsFromReference(steps, 'B', 4);
+        return stepsFromReference(steps, 'B', 4, staffIndex);
     }
 }
 
-function stepsFromReference(steps, refStep, refOctave) {
+function stepsFromReference(steps, refStep, refOctave, staffIndex) {
     const scale = ['C', 'D', 'E', 'F', 'G', 'A', 'B'];
     const refIndex = scale.indexOf(refStep);
 
@@ -694,7 +694,7 @@ function stepsFromReference(steps, refStep, refOctave) {
         octave--;
     }
 
-    return { step: scale[noteIndex], octave, alter: 0, staffIndex: 0 };
+    return { step: scale[noteIndex], octave, alter: 0, staffIndex: staffIndex || 0 };
 }
 
 // ── Duration mapping ──

@@ -239,15 +239,7 @@ function parsePart(partEl, meta, score) {
     const activeTies = {};
 
     // Repeat tracking
-    const repeatStack = [];
-    let measureBeats = {};  // measureNumber -> startBeat
-    let measureOrder = [];
     let currentMeasureNum = 0;
-
-    // Volta tracking
-    let voltaEndings = {};  // ending number -> [measures]
-    let inVolta = 0;
-    let repeatCount = {};
 
     // Wedge (crescendo/decrescendo) tracking
     let wedge = null;
@@ -345,11 +337,27 @@ function parsePart(partEl, meta, score) {
             }
         }
 
-        // Process notes and rests
-        const noteEls = measureEl.querySelectorAll(':scope > note');
+        // Process all measure children in document order (notes, forward, backup)
         let voicePositions = {};  // voice -> beat position
 
-        for (const noteEl of noteEls) {
+        for (const child of measureEl.children) {
+            if (child.tagName === 'forward') {
+                const dur = parseInt(getText(child, 'duration')) || 0;
+                currentBeat += dur / divisions;
+                // Also advance all voice positions to keep them in sync
+                for (const v of Object.keys(voicePositions)) {
+                    voicePositions[v] = Math.max(voicePositions[v], currentBeat);
+                }
+                continue;
+            }
+            if (child.tagName === 'backup') {
+                const dur = parseInt(getText(child, 'duration')) || 0;
+                currentBeat = Math.max(measureStartBeat, currentBeat - dur / divisions);
+                continue;
+            }
+            if (child.tagName !== 'note') continue;
+
+            const noteEl = child;
             const isRest = noteEl.querySelector('rest') !== null;
             const isChord = noteEl.querySelector('chord') !== null;
             const isGrace = noteEl.querySelector('grace') !== null;
@@ -372,7 +380,7 @@ function parsePart(partEl, meta, score) {
                 if (DURATION_TYPES[typeName] !== undefined) {
                     // Use type-based only if no duration element
                     if (!durEl) {
-                        durationBeats = DURATION_TYPES[typeName] * (4 / beatType);
+                        durationBeats = DURATION_TYPES[typeName];
                     }
                 }
             }
@@ -406,13 +414,11 @@ function parsePart(partEl, meta, score) {
 
             // Chord: no advance in position
             if (isChord) {
-                voicePositions[voice] -= durationBeats;
-                if (voicePositions[voice] < measureStartBeat) {
-                    voicePositions[voice] = measureStartBeat;
-                }
+                const prevPos = voicePositions[voice] || currentBeat;
+                voicePositions[voice] = Math.max(measureStartBeat, prevPos - durationBeats);
             }
 
-            // Forward/backup elements are handled separately
+            // Rest: advance voice position but don't create a note
             if (isRest) {
                 if (!isChord) {
                     voicePositions[voice] = (voicePositions[voice] || currentBeat) + durationBeats;
@@ -566,18 +572,6 @@ function parsePart(partEl, meta, score) {
 
             if (!isChord) {
                 voicePositions[voice] = (voicePositions[voice] || currentBeat) + durationBeats;
-            }
-        }
-
-        // Handle forward/backup
-        for (const child of measureEl.children) {
-            if (child.tagName === 'forward') {
-                const dur = parseInt(getText(child, 'duration')) || 0;
-                currentBeat += dur / divisions;
-            } else if (child.tagName === 'backup') {
-                const dur = parseInt(getText(child, 'duration')) || 0;
-                currentBeat -= dur / divisions;
-                if (currentBeat < measureStartBeat) currentBeat = measureStartBeat;
             }
         }
 

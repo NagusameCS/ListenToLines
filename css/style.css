@@ -570,3 +570,27 @@ footer a:hover {
         gap: 0.5rem;
     }
 }
+
+/* ── Accessibility: focus-visible ── */
+
+:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.btn:focus-visible,
+.btn-icon:focus-visible,
+.part-toggle:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+input[type="range"]:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 4px;
+}
+
+#progress-bar:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}

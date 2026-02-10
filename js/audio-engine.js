@@ -255,10 +255,10 @@ export class AudioEngine {
 
     playPercussionSynth(midi, startTime, duration, volume) {
         // Simple noise-based percussion
-        const bufferSize = this.ctx.sampleRate * Math.min(duration, 0.5);
-        const noiseBuffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+        const bufLen = Math.max(1, Math.ceil(this.ctx.sampleRate * Math.min(duration, 0.5)));
+        const noiseBuffer = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
         const data = noiseBuffer.getChannelData(0);
-        for (let i = 0; i < bufferSize; i++) {
+        for (let i = 0; i < bufLen; i++) {
             data[i] = (Math.random() * 2 - 1) * 0.5;
         }
 
@@ -421,6 +421,17 @@ export class AudioEngine {
             const elapsed = this.ctx.currentTime - this.startTime;
             this.currentBeat = this.timeToBeat(elapsed, tempoMap);
 
+            // Periodically prune finished audio nodes to free memory
+            if (this.scheduledNodes.length > 500) {
+                this.scheduledNodes = this.scheduledNodes.filter(node => {
+                    try {
+                        // BufferSource nodes that have ended enter 'finished' state
+                        if (node.source && node.source.playbackState === 3) return false;
+                    } catch (e) { /* ignore */ }
+                    return true;
+                });
+            }
+
             if (this.onProgress) {
                 this.onProgress(this.currentBeat, score.totalDurationBeats, elapsed, totalTime);
             }
@@ -465,7 +476,7 @@ export class AudioEngine {
 
     seekTo(beat) {
         if (!this.score) return;
-        const wasPlaying = this.playing;
+        const wasPlaying = this.playing && !this.paused;
         this.stop();
         if (wasPlaying) {
             this.play(this.score, beat);

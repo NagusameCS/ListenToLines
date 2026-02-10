@@ -425,7 +425,15 @@ class App {
         this.isPaused = false;
         this.updateTransportUI();
 
-        await this.engine.play(this.getActiveScore());
+        try {
+            await this.engine.play(this.getActiveScore());
+        } catch (err) {
+            this.isPlaying = false;
+            this.isPaused = false;
+            this.updateTransportUI();
+            this.showError('Playback failed: ' + (err.message || 'Unknown error'));
+            console.error(err);
+        }
     }
 
     togglePause() {
@@ -497,6 +505,7 @@ class App {
     updateProgress(beat, totalBeats, elapsed, totalTime) {
         const ratio = totalBeats > 0 ? beat / totalBeats : 0;
         this.progressBar.style.width = `${ratio * 100}%`;
+        this.progressContainer.setAttribute('aria-valuenow', Math.round(ratio * 100));
         this.timeDisplay.textContent = `${formatTime(elapsed)} / ${formatTime(totalTime)}`;
         this.beatDisplay.textContent = `Beat ${Math.floor(beat)} / ${Math.floor(totalBeats)}`;
     }

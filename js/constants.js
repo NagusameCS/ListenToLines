@@ -114,10 +114,11 @@ export function pitchToMidi(step, octave, alter = 0) {
 }
 
 /**
- * Convert MIDI note number to pitch string (e.g., "C4", "F#5")
+ * Convert MIDI note number to pitch string using flat notation
+ * to match SoundFont file naming (e.g., "C4", "Db5", "Bb3")
  */
 export function midiToNoteName(midi) {
-    const noteNames = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+    const noteNames = ['C','Db','D','Eb','E','F','Gb','G','Ab','A','Bb','B'];
     const octave = Math.floor(midi / 12) - 1;
     const note = noteNames[midi % 12];
     return `${note}${octave}`;
