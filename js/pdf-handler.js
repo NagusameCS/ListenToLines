@@ -76,6 +76,7 @@ export class PDFHandler {
         return {
             type: score ? 'omr-score' : 'pdf-rendered',
             score,
+            systems: score ? (score._systems || []) : [],
             pages: displayPages,
             numPages: this.pdf.numPages,
             metadata: this.metadata

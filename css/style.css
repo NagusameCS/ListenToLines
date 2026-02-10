@@ -531,6 +531,171 @@ header p {
     opacity: 1;
 }
 
+/* ── PDF Toolbar ── */
+
+.pdf-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+    background: var(--bg-alt);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    margin-bottom: 0.5rem;
+    font-size: 0.75rem;
+    color: var(--fg-muted);
+}
+
+.pdf-toolbar-label {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+/* ── Region Selection Rectangle ── */
+
+.pdf-sel-rect {
+    position: absolute;
+    border: 2px dashed var(--accent);
+    background: rgba(17, 17, 17, 0.06);
+    pointer-events: none;
+    opacity: 0;
+    z-index: 5;
+    border-radius: 2px;
+}
+
+.pdf-sel-rect.active {
+    opacity: 1;
+}
+
+/* ── Region Layer & Bands ── */
+
+.pdf-region-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 3;
+}
+
+.pdf-region-band {
+    position: absolute;
+    left: 0;
+    right: 0;
+    border-left: 3px solid;
+    border-top: 1px solid;
+    border-bottom: 1px solid;
+    border-right: none;
+    pointer-events: none;
+    transition: top 100ms ease, height 100ms ease;
+}
+
+.pdf-region-label {
+    position: absolute;
+    left: 6px;
+    top: 1px;
+    font-size: 0.6rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+    pointer-events: none;
+    white-space: nowrap;
+    opacity: 0.85;
+}
+
+/* ── Part Color Dot ── */
+
+.part-color-dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+
+/* ── Region Picker Modal ── */
+
+.region-picker-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 200;
+}
+
+.region-picker-dialog {
+    background: var(--white);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1.25rem;
+    width: 320px;
+    max-width: 90vw;
+    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.12);
+}
+
+.region-picker-title {
+    font-weight: 700;
+    font-size: 0.9rem;
+    margin-bottom: 1rem;
+}
+
+.region-picker-field {
+    margin-bottom: 0.75rem;
+}
+
+.region-picker-field label {
+    display: block;
+    font-size: 0.7rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--fg-muted);
+    margin-bottom: 0.25rem;
+}
+
+.region-picker-field input,
+.region-picker-field select {
+    width: 100%;
+    padding: 0.4rem 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 0.8rem;
+    font-family: inherit;
+    background: var(--bg);
+    color: var(--fg);
+}
+
+.region-picker-field input:focus,
+.region-picker-field select:focus {
+    outline: none;
+    border-color: var(--accent);
+}
+
+.region-picker-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-top: 1rem;
+}
+
+.region-picker-delete {
+    margin-right: auto;
+    color: #dc2626;
+    border-color: #dc2626;
+}
+
+.region-picker-delete:hover {
+    background: #dc2626;
+    color: var(--white);
+}
+
+/* ── PDF page cursor style ── */
+
+.pdf-page {
+    cursor: crosshair;
+}
+
 /* ── Loading Overlay ── */
 
 #loading-overlay {

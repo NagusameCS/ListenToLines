@@ -1,6 +1,7 @@
 /**
  * ListenToLines - Main Application Controller
  * Orchestrates file loading, parsing, playback, and UI updates.
+ * Includes rectangular region selection tool for instrument assignment on PDFs.
  */
 
 import { parseMusicXML } from './musicxml-parser.js';
@@ -23,11 +24,21 @@ class App {
         this.pdfHighlights = [];
         this.pdfTimeline = [];
 
+        // Region tool state (PDF instrument assignment)
+        this.isPDF = false;
+        this.omrNotes = [];       // flat array of all OMR notes
+        this.omrSystems = [];     // system geometry from OMR
+        this.regions = [];        // { id, relTop, relBot, program, name, color }
+        this.regionIdCounter = 0;
+        this.selectingRegion = false;
+        this.selStart = null;
+        this.selPageIdx = -1;
+
         this.initDOM();
         this.initEvents();
     }
 
-    // ── DOM references ──
+    // -- DOM references --
 
     initDOM() {
         this.dropZone = document.getElementById('drop-zone');
@@ -65,14 +76,12 @@ class App {
         this.errorClose = document.getElementById('error-close');
     }
 
-    // ── Event binding ──
+    // -- Event binding --
 
     initEvents() {
-        // File input
         this.browseBtn.addEventListener('click', () => this.fileInput.click());
         this.fileInput.addEventListener('change', (e) => this.handleFiles(e.target.files));
 
-        // Drag and drop
         this.dropZone.addEventListener('dragover', (e) => {
             e.preventDefault();
             this.dropZone.classList.add('drag-over');
@@ -86,14 +95,12 @@ class App {
             this.handleFiles(e.dataTransfer.files);
         });
 
-        // Transport controls
         this.playBtn.addEventListener('click', () => this.play());
         this.pauseBtn.addEventListener('click', () => this.togglePause());
         this.stopBtn.addEventListener('click', () => this.stop());
         this.exportBtn.addEventListener('click', () => this.exportWAV());
         this.newFileBtn.addEventListener('click', () => this.reset());
 
-        // Progress bar click to seek
         this.progressContainer.addEventListener('click', (e) => {
             if (!this.score) return;
             const rect = this.progressContainer.getBoundingClientRect();
@@ -102,24 +109,20 @@ class App {
             this.engine.seekTo(beat);
         });
 
-        // Volume
         this.volumeSlider.addEventListener('input', (e) => {
             this.engine.setVolume(parseFloat(e.target.value));
         });
 
-        // Tempo
         this.tempoSlider.addEventListener('input', (e) => {
             const rate = parseFloat(e.target.value);
             this.engine.setPlaybackRate(rate);
-            this.tempoValue.textContent = `${Math.round(rate * 100)}%`;
+            this.tempoValue.textContent = Math.round(rate * 100) + '%';
         });
 
-        // Error close
         this.errorClose.addEventListener('click', () => {
             this.errorDisplay.classList.add('hidden');
         });
 
-        // Keyboard shortcuts
         document.addEventListener('keydown', (e) => {
             if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
             if (e.code === 'Space') {
@@ -131,7 +134,6 @@ class App {
             }
         });
 
-        // Audio engine callbacks
         this.engine.onProgress = (beat, totalBeats, elapsed, totalTime) => {
             this.updateProgress(beat, totalBeats, elapsed, totalTime);
         };
@@ -143,45 +145,42 @@ class App {
         };
     }
 
-    // ── File handling ──
+    // -- File handling --
 
     async handleFiles(files) {
         if (!files || files.length === 0) return;
-
         const file = files[0];
         this.fileName = file.name;
         const ext = file.name.toLowerCase().split('.').pop();
-
         this.showLoading('Reading file...');
 
         try {
             const buffer = await file.arrayBuffer();
-
             if (ext === 'pdf') {
                 await this.handlePDF(buffer);
             } else if (ext === 'mid' || ext === 'midi') {
+                this.isPDF = false;
                 await this.handleMIDI(buffer);
             } else if (ext === 'xml' || ext === 'musicxml' || ext === 'mxl') {
+                this.isPDF = false;
                 await this.handleMusicXML(buffer, ext);
             } else {
-                // Try to detect by content
                 const bytes = new Uint8Array(buffer.slice(0, 4));
                 if (bytes[0] === 0x50 && bytes[1] === 0x4B) {
-                    // ZIP (could be MXL)
+                    this.isPDF = false;
                     await this.handleMusicXML(buffer, 'mxl');
                 } else if (bytes[0] === 0x4D && bytes[1] === 0x54) {
-                    // MThd - MIDI
+                    this.isPDF = false;
                     await this.handleMIDI(buffer);
                 } else if (bytes[0] === 0x25 && bytes[1] === 0x50) {
-                    // %PDF
                     await this.handlePDF(buffer);
                 } else {
-                    // Try as XML text
                     const text = new TextDecoder().decode(buffer);
                     if (text.includes('<score-partwise') || text.includes('<score-timewise')) {
+                        this.isPDF = false;
                         await this.handleMusicXML(text, 'xml');
                     } else {
-                        throw new Error(`Unsupported file type: .${ext}`);
+                        throw new Error('Unsupported file type: .' + ext);
                     }
                 }
             }
@@ -207,25 +206,143 @@ class App {
     }
 
     async handlePDF(buffer) {
+        this.isPDF = true;
         this.showLoading('Processing PDF...');
         const result = await this.pdfHandler.load(buffer, (msg) => this.showLoading(msg));
 
         if (result.type === 'musicxml') {
+            this.isPDF = false;
             this.showLoading('Parsing embedded MusicXML...');
             this.score = await parseMusicXML(result.data);
             this.showLoading('Loading instruments...');
             await this.preparePlayback();
         } else if (result.type === 'omr-score' && result.score) {
-            // OMR succeeded -- set score and show player with PDF preview
+            this.omrNotes = result.score._allNotes || [];
+            this.omrSystems = result.systems || result.score._systems || [];
             this.score = result.score;
+            this.regions = [];
+            this.regionIdCounter = 0;
+
+            // Auto-create regions from detected staves
+            this.autoCreateRegions();
+            this.rebuildPartsFromRegions();
             this.buildPDFTimeline();
+
             this.showLoading('Loading instruments...');
             await this.preparePlayback();
             this.showPDFPages(result.pages);
         } else {
-            // OMR found nothing recognizable -- show pages with a notice
             this.hideLoading();
             this.showPDFPreviewNoScore(result);
+        }
+    }
+
+    // -- Auto region creation from staff geometry --
+
+    autoCreateRegions() {
+        if (this.omrSystems.length === 0) return;
+
+        // Use the first system as the reference for vertical structure
+        const ref = this.omrSystems[0];
+        if (!ref.staves || ref.staves.length === 0) return;
+
+        const sysH = ref.bottom - ref.top;
+        if (sysH <= 0) return;
+
+        const colors = [
+            '#2563eb', '#dc2626', '#16a34a', '#9333ea',
+            '#ea580c', '#0891b2', '#be185d', '#4f46e5'
+        ];
+
+        for (let i = 0; i < ref.staves.length; i++) {
+            const st = ref.staves[i];
+            const relTop = Math.max(0, (st.top - ref.top) / sysH);
+            const relBot = Math.min(1, (st.bottom - ref.top) / sysH);
+
+            const name = ref.staves.length === 2
+                ? (i === 0 ? 'Right Hand' : 'Left Hand')
+                : 'Staff ' + (i + 1);
+
+            this.regions.push({
+                id: ++this.regionIdCounter,
+                relTop,
+                relBot,
+                program: 0,
+                name,
+                color: colors[i % colors.length]
+            });
+        }
+    }
+
+    // -- Rebuild parts from regions --
+
+    rebuildPartsFromRegions() {
+        if (!this.score || this.omrNotes.length === 0) return;
+
+        if (this.regions.length === 0) {
+            this.score.parts = [{
+                name: 'All Notes',
+                program: 0,
+                channel: 0,
+                isDrum: false,
+                notes: this.omrNotes
+            }];
+            return;
+        }
+
+        const parts = this.regions.map(r => ({
+            name: r.name,
+            program: r.program,
+            channel: 0,
+            isDrum: false,
+            notes: [],
+            _regionId: r.id,
+            _color: r.color
+        }));
+
+        for (const note of this.omrNotes) {
+            const sysTop = note._systemTop;
+            const sysBot = note._systemBottom;
+            const sysH = sysBot - sysTop;
+            if (sysH <= 0) continue;
+
+            const noteRelY = (note._cy - sysTop) / sysH;
+
+            let bestIdx = -1;
+            let bestDist = Infinity;
+
+            for (let r = 0; r < this.regions.length; r++) {
+                const reg = this.regions[r];
+                if (noteRelY >= reg.relTop && noteRelY <= reg.relBot) {
+                    bestIdx = r;
+                    bestDist = 0;
+                    break;
+                }
+                const dist = Math.min(
+                    Math.abs(noteRelY - reg.relTop),
+                    Math.abs(noteRelY - reg.relBot)
+                );
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    bestIdx = r;
+                }
+            }
+
+            if (bestIdx >= 0 && bestDist < 0.15) {
+                parts[bestIdx].notes.push(note);
+            }
+        }
+
+        this.score.parts = parts.filter(p => p.notes.length > 0);
+
+        if (this.score.parts.length === 0) {
+            this.score.parts = [{
+                name: 'All Notes',
+                program: 0,
+                channel: 0,
+                isDrum: false,
+                notes: this.omrNotes
+            }];
         }
     }
 
@@ -236,7 +353,6 @@ class App {
 
         await this.engine.init();
 
-        // Pre-load instruments
         const programs = new Set();
         let needPerc = false;
         for (const part of this.score.parts) {
@@ -248,12 +364,12 @@ class App {
         const total = programs.size + (needPerc ? 1 : 0);
 
         for (const prog of programs) {
-            this.showLoading(`Loading instruments (${loaded + 1}/${total})...`);
+            this.showLoading('Loading instruments (' + (loaded + 1) + '/' + total + ')...');
             await this.engine.loadInstrument(prog);
             loaded++;
         }
         if (needPerc) {
-            this.showLoading(`Loading percussion...`);
+            this.showLoading('Loading percussion...');
             await this.engine.loadPercussion();
         }
 
@@ -261,25 +377,49 @@ class App {
         this.showPlayer();
     }
 
-    // ── PDF Preview ──
+    // -- PDF Preview with Selection Tool --
 
     showPDFPages(pages) {
-        // Show rendered pages below the player controls with playback overlay
         if (!pages || pages.length === 0) return;
         this.pdfPreview.classList.remove('hidden');
         this.pdfPreview.innerHTML = '';
         this.pdfCursors = [];
         this.pdfHighlights = [];
 
+        // Toolbar above pages
+        const toolbar = document.createElement('div');
+        toolbar.className = 'pdf-toolbar';
+        toolbar.innerHTML =
+            '<span class="pdf-toolbar-label">' +
+            '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' +
+            '<rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>' +
+            '<line x1="3" y1="9" x2="21" y2="9"></line>' +
+            '<line x1="3" y1="15" x2="21" y2="15"></line>' +
+            '</svg> Draw a rectangle over a staff to assign an instrument' +
+            '</span>';
+        this.pdfPreview.appendChild(toolbar);
+
         for (let i = 0; i < pages.length; i++) {
             const wrapper = document.createElement('div');
             wrapper.className = 'pdf-page';
+            wrapper.dataset.pageIdx = i;
 
             const canvas = pages[i];
             canvas.style.width = '100%';
             canvas.style.height = 'auto';
             wrapper.appendChild(canvas);
 
+            // Region overlays
+            const regionLayer = document.createElement('div');
+            regionLayer.className = 'pdf-region-layer';
+            wrapper.appendChild(regionLayer);
+
+            // Selection rectangle
+            const selRect = document.createElement('div');
+            selRect.className = 'pdf-sel-rect';
+            wrapper.appendChild(selRect);
+
+            // Playback highlight and cursor
             const highlight = document.createElement('div');
             highlight.className = 'pdf-system-highlight';
             wrapper.appendChild(highlight);
@@ -290,8 +430,286 @@ class App {
 
             this.pdfCursors.push(cursor);
             this.pdfHighlights.push(highlight);
+
+            this.initSelectionTool(wrapper, i);
             this.pdfPreview.appendChild(wrapper);
         }
+
+        this.renderRegionOverlays();
+    }
+
+    initSelectionTool(wrapper, pageIdx) {
+        const selRect = wrapper.querySelector('.pdf-sel-rect');
+        let startX = 0, startY = 0;
+
+        const getPos = (e) => {
+            const rect = wrapper.getBoundingClientRect();
+            const touch = e.touches ? e.touches[0] : e;
+            return {
+                x: (touch.clientX - rect.left) / rect.width,
+                y: (touch.clientY - rect.top) / rect.height
+            };
+        };
+
+        const onStart = (e) => {
+            if (e.button && e.button !== 0) return;
+            e.preventDefault();
+            const pos = getPos(e);
+            startX = pos.x;
+            startY = pos.y;
+            this.selPageIdx = pageIdx;
+            this.selectingRegion = true;
+            selRect.classList.add('active');
+            selRect.style.left = (startX * 100) + '%';
+            selRect.style.top = (startY * 100) + '%';
+            selRect.style.width = '0';
+            selRect.style.height = '0';
+        };
+
+        const onMove = (e) => {
+            if (!this.selectingRegion || this.selPageIdx !== pageIdx) return;
+            e.preventDefault();
+            const pos = getPos(e);
+            const x1 = Math.min(startX, pos.x);
+            const y1 = Math.min(startY, pos.y);
+            const x2 = Math.max(startX, pos.x);
+            const y2 = Math.max(startY, pos.y);
+            selRect.style.left = (x1 * 100) + '%';
+            selRect.style.top = (y1 * 100) + '%';
+            selRect.style.width = ((x2 - x1) * 100) + '%';
+            selRect.style.height = ((y2 - y1) * 100) + '%';
+        };
+
+        const onEnd = (e) => {
+            if (!this.selectingRegion || this.selPageIdx !== pageIdx) return;
+            this.selectingRegion = false;
+            selRect.classList.remove('active');
+
+            const pos = e.changedTouches ? getPos(e.changedTouches[0]) : getPos(e);
+            const y1 = Math.min(startY, pos.y);
+            const y2 = Math.max(startY, pos.y);
+
+            if (y2 - y1 < 0.02) return;
+            this.handleRegionSelection(pageIdx, y1, y2);
+        };
+
+        wrapper.addEventListener('mousedown', onStart);
+        wrapper.addEventListener('mousemove', onMove);
+        wrapper.addEventListener('mouseup', onEnd);
+        wrapper.addEventListener('touchstart', onStart, { passive: false });
+        wrapper.addEventListener('touchmove', onMove, { passive: false });
+        wrapper.addEventListener('touchend', onEnd);
+    }
+
+    handleRegionSelection(pageIdx, pageY1, pageY2) {
+        const pageSystems = this.omrSystems.filter(s => s.pageIndex === pageIdx);
+        if (pageSystems.length === 0) return;
+
+        let bestSys = null;
+        let bestOverlap = 0;
+
+        for (const sys of pageSystems) {
+            const overlapTop = Math.max(pageY1, sys.top);
+            const overlapBot = Math.min(pageY2, sys.bottom);
+            const overlap = Math.max(0, overlapBot - overlapTop);
+            if (overlap > bestOverlap) {
+                bestOverlap = overlap;
+                bestSys = sys;
+            }
+        }
+
+        if (!bestSys) return;
+
+        const sysH = bestSys.bottom - bestSys.top;
+        if (sysH <= 0) return;
+
+        const relTop = Math.max(0, (pageY1 - bestSys.top) / sysH);
+        const relBot = Math.min(1, (pageY2 - bestSys.top) / sysH);
+
+        if (relBot - relTop < 0.02) return;
+
+        this.showRegionPicker(relTop, relBot);
+    }
+
+    showRegionPicker(relTop, relBot) {
+        // Check for overlap with an existing region
+        let existing = null;
+        for (const r of this.regions) {
+            const oTop = Math.max(relTop, r.relTop);
+            const oBot = Math.min(relBot, r.relBot);
+            if (oBot - oTop > (relBot - relTop) * 0.5) {
+                existing = r;
+                break;
+            }
+        }
+
+        const overlay = document.createElement('div');
+        overlay.className = 'region-picker-overlay';
+
+        const dialog = document.createElement('div');
+        dialog.className = 'region-picker-dialog';
+
+        const title = existing ? 'Edit Instrument Region' : 'Assign Instrument to Region';
+
+        let actionsHTML = '';
+        if (existing) {
+            actionsHTML = '<button class="btn btn-sm region-picker-delete">Remove</button>';
+        }
+        actionsHTML += '<button class="btn btn-outline btn-sm region-picker-cancel">Cancel</button>';
+        actionsHTML += '<button class="btn btn-sm region-picker-confirm">Apply</button>';
+
+        dialog.innerHTML =
+            '<div class="region-picker-title">' + title + '</div>' +
+            '<div class="region-picker-field">' +
+            '<label>Name</label>' +
+            '<input type="text" class="region-picker-name" value="' + (existing ? existing.name : 'Staff') + '" placeholder="e.g. Violin, Flute...">' +
+            '</div>' +
+            '<div class="region-picker-field">' +
+            '<label>Instrument</label>' +
+            '<select class="region-picker-instrument"></select>' +
+            '</div>' +
+            '<div class="region-picker-actions">' + actionsHTML + '</div>';
+
+        const select = dialog.querySelector('.region-picker-instrument');
+        const currentProgram = existing ? existing.program : 0;
+
+        for (const cat of GM_CATEGORIES) {
+            const group = document.createElement('optgroup');
+            group.label = cat.name;
+            for (let i = cat.start; i <= cat.end; i++) {
+                const opt = document.createElement('option');
+                opt.value = i;
+                opt.textContent = GM_INSTRUMENTS[i].replace(/_/g, ' ');
+                if (i === currentProgram) opt.selected = true;
+                group.appendChild(opt);
+            }
+            select.appendChild(group);
+        }
+
+        overlay.appendChild(dialog);
+        document.body.appendChild(overlay);
+
+        const nameInput = dialog.querySelector('.region-picker-name');
+        nameInput.focus();
+        nameInput.select();
+
+        const colors = [
+            '#2563eb', '#dc2626', '#16a34a', '#9333ea',
+            '#ea580c', '#0891b2', '#be185d', '#4f46e5'
+        ];
+
+        const close = () => overlay.remove();
+
+        dialog.querySelector('.region-picker-cancel').addEventListener('click', close);
+        overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+
+        dialog.querySelector('.region-picker-confirm').addEventListener('click', async () => {
+            const program = parseInt(select.value);
+            const name = nameInput.value.trim() || 'Staff';
+
+            if (existing) {
+                existing.program = program;
+                existing.name = name;
+                if (Math.abs(relTop - existing.relTop) > 0.05 || Math.abs(relBot - existing.relBot) > 0.05) {
+                    existing.relTop = relTop;
+                    existing.relBot = relBot;
+                }
+            } else {
+                this.regions.push({
+                    id: ++this.regionIdCounter,
+                    relTop,
+                    relBot,
+                    program,
+                    name,
+                    color: colors[this.regions.length % colors.length]
+                });
+            }
+
+            close();
+            await this.applyRegionChanges();
+        });
+
+        const deleteBtn = dialog.querySelector('.region-picker-delete');
+        if (deleteBtn) {
+            deleteBtn.addEventListener('click', async () => {
+                this.regions = this.regions.filter(r => r !== existing);
+                close();
+                await this.applyRegionChanges();
+            });
+        }
+    }
+
+    async applyRegionChanges() {
+        const wasPlaying = this.isPlaying && !this.isPaused;
+        const beat = this.engine.currentBeat;
+
+        if (this.isPlaying) {
+            this.engine.stop();
+            this.isPlaying = false;
+            this.isPaused = false;
+        }
+
+        this.rebuildPartsFromRegions();
+        this.buildPDFTimeline();
+        this.renderRegionOverlays();
+
+        // Reload any new instruments
+        await this.engine.init();
+        const programs = new Set();
+        for (const part of this.score.parts) {
+            if (!part.isDrum) programs.add(part.program);
+        }
+        for (const prog of programs) {
+            await this.engine.loadInstrument(prog);
+        }
+
+        // Re-render parts list
+        this.partsContainer.innerHTML = '';
+        this.mutedParts.clear();
+        this.score.parts.forEach((part, index) => {
+            this.buildPartItem(part, index);
+        });
+
+        if (wasPlaying) {
+            this.isPlaying = true;
+            this.updateTransportUI();
+            await this.engine.play(this.getActiveScore(), beat);
+        }
+    }
+
+    renderRegionOverlays() {
+        const regionLayers = this.pdfPreview.querySelectorAll('.pdf-region-layer');
+        regionLayers.forEach(layer => { layer.innerHTML = ''; });
+
+        if (this.regions.length === 0 || this.omrSystems.length === 0) return;
+
+        regionLayers.forEach((layer, pageIdx) => {
+            const pageSystems = this.omrSystems.filter(s => s.pageIndex === pageIdx);
+
+            for (const sys of pageSystems) {
+                const sysH = sys.bottom - sys.top;
+                if (sysH <= 0) continue;
+
+                for (const region of this.regions) {
+                    const band = document.createElement('div');
+                    band.className = 'pdf-region-band';
+                    const top = sys.top + region.relTop * sysH;
+                    const height = (region.relBot - region.relTop) * sysH;
+                    band.style.top = (top * 100) + '%';
+                    band.style.height = (height * 100) + '%';
+                    band.style.borderColor = region.color;
+                    band.style.background = region.color + '0a';
+
+                    const label = document.createElement('span');
+                    label.className = 'pdf-region-label';
+                    label.textContent = region.name;
+                    label.style.color = region.color;
+                    band.appendChild(label);
+
+                    layer.appendChild(band);
+                }
+            }
+        });
     }
 
     showPDFPreviewNoScore(result) {
@@ -302,7 +720,7 @@ class App {
 
         this.scoreTitle.textContent = this.fileName;
         this.scoreComposer.textContent = '';
-        this.scoreInfo.textContent = `${result.numPages} page${result.numPages !== 1 ? 's' : ''} -- no notation detected`;
+        this.scoreInfo.textContent = result.numPages + ' page' + (result.numPages !== 1 ? 's' : '') + ' -- no notation detected';
 
         this.playBtn.disabled = true;
         this.pauseBtn.disabled = true;
@@ -311,14 +729,13 @@ class App {
 
         const notice = document.createElement('div');
         notice.className = 'pdf-notice';
-        notice.innerHTML = `
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <circle cx="12" cy="12" r="10"></circle>
-                <line x1="12" y1="8" x2="12" y2="12"></line>
-                <line x1="12" y1="16" x2="12.01" y2="16"></line>
-            </svg>
-            <span>Could not detect readable notation in this PDF. For best results use clean, high-contrast printed sheet music. Handwritten or low-resolution scans may not be recognized.</span>
-        `;
+        notice.innerHTML =
+            '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' +
+            '<circle cx="12" cy="12" r="10"></circle>' +
+            '<line x1="12" y1="8" x2="12" y2="12"></line>' +
+            '<line x1="12" y1="16" x2="12.01" y2="16"></line>' +
+            '</svg>' +
+            '<span>Could not detect readable notation in this PDF. For best results use clean, high-contrast printed sheet music.</span>';
         this.pdfPreview.appendChild(notice);
 
         for (const canvas of result.pages) {
@@ -331,12 +748,11 @@ class App {
         }
     }
 
-    // ── Player UI ──
+    // -- Player UI --
 
     showPlayer() {
         this.uploadSection.classList.add('hidden');
         this.playerSection.classList.remove('hidden');
-        // Don't hide pdfPreview here -- it may have been populated by showPDFPages
 
         this.playBtn.disabled = false;
         this.pauseBtn.disabled = false;
@@ -346,21 +762,19 @@ class App {
         this.scoreTitle.textContent = this.score.title || this.fileName;
         this.scoreComposer.textContent = this.score.composer || '';
 
-        // Score info
         const totalNotes = this.score.parts.reduce((sum, p) => sum + p.notes.length, 0);
         const parts = this.score.parts.length;
 
-        let infoText = `${parts} part${parts !== 1 ? 's' : ''} / ${totalNotes} notes`;
+        let infoText = parts + ' part' + (parts !== 1 ? 's' : '') + ' / ' + totalNotes + ' notes';
         if (this.score.timeSignatures.length > 0) {
             const ts = this.score.timeSignatures[0];
-            infoText += ` / ${ts.numerator}/${ts.denominator} time`;
+            infoText += ' / ' + ts.numerator + '/' + ts.denominator + ' time';
         }
         if (this.score.tempos.length > 0) {
-            infoText += ` / ${Math.round(this.score.tempos[0].bpm)} BPM`;
+            infoText += ' / ' + Math.round(this.score.tempos[0].bpm) + ' BPM';
         }
         this.scoreInfo.textContent = infoText;
 
-        // Build parts list with instrument pickers
         this.partsContainer.innerHTML = '';
         this.mutedParts.clear();
 
@@ -377,42 +791,29 @@ class App {
         el.dataset.partIndex = index;
 
         const noteCount = part.notes.length;
-        const startBeat = noteCount > 0 ? Math.floor(part.notes[0].startBeat) : 0;
-        const endBeat = noteCount > 0 ? Math.ceil(part.notes[noteCount - 1].startBeat + part.notes[noteCount - 1].durationBeats) : 0;
-        const rangeLabel = part._sectionOf ? ` (beats ${startBeat}-${endBeat})` : '';
+        const color = part._color || '';
 
-        el.innerHTML = `
-            <button class="part-toggle active" data-index="${index}" title="Toggle mute">
-                <svg class="icon-sound" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
-                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
-                    <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
-                </svg>
-                <svg class="icon-muted hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
-                    <line x1="23" y1="9" x2="17" y2="15"></line>
-                    <line x1="17" y1="9" x2="23" y2="15"></line>
-                </svg>
-            </button>
-            <span class="part-name">${part.name || 'Part'}${rangeLabel}</span>
-            <span class="part-notes">${noteCount} notes</span>
-        `;
+        el.innerHTML =
+            '<button class="part-toggle active" data-index="' + index + '" title="Toggle mute">' +
+            '<svg class="icon-sound" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' +
+            '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>' +
+            '<path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>' +
+            '<path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>' +
+            '</svg>' +
+            '<svg class="icon-muted hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">' +
+            '<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>' +
+            '<line x1="23" y1="9" x2="17" y2="15"></line>' +
+            '<line x1="17" y1="9" x2="23" y2="15"></line>' +
+            '</svg>' +
+            '</button>' +
+            (color ? '<span class="part-color-dot" style="background:' + color + '"></span>' : '') +
+            '<span class="part-name">' + (part.name || 'Part') + '</span>' +
+            '<span class="part-notes">' + noteCount + ' notes</span>';
 
-        // Build and insert instrument picker
         const select = this.buildInstrumentSelect(part.program, part.isDrum);
         select.dataset.index = index;
         const notesSpan = el.querySelector('.part-notes');
         el.insertBefore(select, notesSpan);
-
-        // Add split button (only if part has enough notes)
-        if (!part.isDrum && noteCount > 4) {
-            const splitBtn = document.createElement('button');
-            splitBtn.className = 'btn-icon btn-split';
-            splitBtn.title = 'Split at current beat';
-            splitBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="2" x2="12" y2="22"></line><polyline points="8 6 4 2 8 2"></polyline><polyline points="16 6 20 2 16 2"></polyline></svg>`;
-            splitBtn.addEventListener('click', () => this.splitPartAtBeat(index));
-            el.insertBefore(splitBtn, notesSpan);
-        }
 
         const toggle = el.querySelector('.part-toggle');
         toggle.addEventListener('click', () => {
@@ -420,69 +821,15 @@ class App {
         });
 
         select.addEventListener('change', (e) => {
-            this.changeInstrument(index, parseInt(e.target.value));
+            const newProgram = parseInt(e.target.value);
+            if (this.isPDF && part._regionId) {
+                const region = this.regions.find(r => r.id === part._regionId);
+                if (region) region.program = newProgram;
+            }
+            this.changeInstrument(index, newProgram);
         });
 
         this.partsContainer.appendChild(el);
-    }
-
-    splitPartAtBeat(index) {
-        const part = this.score.parts[index];
-        const splitBeat = this.engine.currentBeat || (this.score.totalDurationBeats / 2);
-
-        if (splitBeat <= 0 || splitBeat >= this.score.totalDurationBeats) {
-            this.showError('Play to the position where you want to split, then click split');
-            return;
-        }
-
-        const beforeNotes = part.notes.filter(n => n.startBeat < splitBeat);
-        const afterNotes = part.notes.filter(n => n.startBeat >= splitBeat);
-
-        if (beforeNotes.length === 0 || afterNotes.length === 0) {
-            this.showError('Split position has no notes on one side');
-            return;
-        }
-
-        const baseName = part.name || 'Part';
-        const partA = {
-            ...part,
-            name: `${baseName} (A)`,
-            notes: beforeNotes,
-            _sectionOf: baseName
-        };
-        const partB = {
-            ...part,
-            name: `${baseName} (B)`,
-            notes: afterNotes,
-            _sectionOf: baseName
-        };
-
-        // Replace the original part with the two sections
-        this.score.parts.splice(index, 1, partA, partB);
-
-        // Update muted parts indices
-        const newMuted = new Set();
-        for (const m of this.mutedParts) {
-            if (m < index) newMuted.add(m);
-            else if (m === index) { /* removed */ }
-            else newMuted.add(m + 1); // shift up by 1
-        }
-        this.mutedParts = newMuted;
-
-        // Rebuild the timeline if present
-        this.buildPDFTimeline();
-
-        // Re-render parts list
-        this.partsContainer.innerHTML = '';
-        this.score.parts.forEach((p, i) => this.buildPartItem(p, i));
-
-        // Restart playback if active
-        if (this.isPlaying && !this.isPaused) {
-            const beat = this.engine.currentBeat;
-            this.engine.stop();
-            this.isPlaying = true;
-            this.engine.play(this.getActiveScore(), beat);
-        }
     }
 
     togglePartMute(index, btn) {
@@ -498,7 +845,6 @@ class App {
             btn.querySelector('.icon-muted').classList.remove('hidden');
         }
 
-        // Rebuild score without muted parts and replay if playing
         if (this.isPlaying) {
             const beat = this.engine.currentBeat;
             this.engine.stop();
@@ -514,7 +860,7 @@ class App {
         };
     }
 
-    // ── Instrument picker ──
+    // -- Instrument picker --
 
     buildInstrumentSelect(currentProgram, isDrum) {
         const select = document.createElement('select');
@@ -548,7 +894,6 @@ class App {
         const part = this.score.parts[index];
         if (part.isDrum || part.program === newProgram) return;
 
-        const oldProgram = part.program;
         part.program = newProgram;
 
         await this.engine.init();
@@ -556,7 +901,6 @@ class App {
         await this.engine.loadInstrument(newProgram);
         this.hideLoading();
 
-        // Restart playback if currently playing so new instrument sounds immediately
         if (this.isPlaying && !this.isPaused) {
             const beat = this.engine.currentBeat;
             this.engine.stop();
@@ -570,7 +914,6 @@ class App {
                 this.showError('Playback failed: ' + (err.message || 'Unknown error'));
             }
         } else if (this.isPlaying && this.isPaused) {
-            // If paused, stop and reset so next play uses the new instrument
             this.engine.stop();
             this.isPlaying = false;
             this.isPaused = false;
@@ -578,7 +921,7 @@ class App {
         }
     }
 
-    // ── PDF playback overlay ──
+    // -- PDF playback overlay --
 
     buildPDFTimeline() {
         this.pdfTimeline = [];
@@ -600,7 +943,6 @@ class App {
 
         this.pdfTimeline.sort((a, b) => a.beat - b.beat);
 
-        // Deduplicate: keep one entry per distinct beat
         if (this.pdfTimeline.length > 1) {
             const deduped = [this.pdfTimeline[0]];
             for (let i = 1; i < this.pdfTimeline.length; i++) {
@@ -619,7 +961,6 @@ class App {
         if (beat <= tl[0].beat) return tl[0];
         if (beat >= tl[tl.length - 1].beat) return tl[tl.length - 1];
 
-        // Binary search for the last entry at or before this beat
         let lo = 0, hi = tl.length - 1;
         while (lo < hi) {
             const mid = (lo + hi + 1) >> 1;
@@ -627,7 +968,6 @@ class App {
             else hi = mid - 1;
         }
 
-        // Interpolate x position between this entry and the next
         if (lo < tl.length - 1) {
             const a = tl[lo];
             const b = tl[lo + 1];
@@ -652,7 +992,6 @@ class App {
 
         const pos = this.findTimelinePosition(beat);
 
-        // Hide all cursors and highlights
         for (let i = 0; i < this.pdfCursors.length; i++) {
             this.pdfCursors[i].classList.remove('active');
             if (this.pdfHighlights[i]) this.pdfHighlights[i].classList.remove('active');
@@ -666,22 +1005,20 @@ class App {
         const cursor = this.pdfCursors[pageIdx];
         const highlight = this.pdfHighlights[pageIdx];
 
-        // Position cursor within the system band only (not full page height)
         const sysTop = pos.systemTop * 100;
         const sysHeight = (pos.systemBottom - pos.systemTop) * 100;
 
         cursor.classList.add('active');
-        cursor.style.left = `${pos.cx * 100}%`;
-        cursor.style.top = `${sysTop}%`;
-        cursor.style.height = `${sysHeight}%`;
+        cursor.style.left = (pos.cx * 100) + '%';
+        cursor.style.top = sysTop + '%';
+        cursor.style.height = sysHeight + '%';
 
         if (highlight) {
             highlight.classList.add('active');
-            highlight.style.top = `${sysTop}%`;
-            highlight.style.height = `${sysHeight}%`;
+            highlight.style.top = sysTop + '%';
+            highlight.style.height = sysHeight + '%';
         }
 
-        // Auto-scroll to active page if off-screen
         const wrapper = cursor.parentElement;
         if (wrapper && !this.isElementInViewport(wrapper)) {
             wrapper.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -702,7 +1039,7 @@ class App {
         return rect.top >= -rect.height && rect.bottom <= window.innerHeight + rect.height;
     }
 
-    // ── Transport ──
+    // -- Transport --
 
     async play() {
         if (!this.score) return;
@@ -731,7 +1068,6 @@ class App {
 
     togglePause() {
         if (!this.isPlaying) return;
-
         if (this.isPaused) {
             this.engine.resume();
             this.isPaused = false;
@@ -747,13 +1083,12 @@ class App {
         this.isPlaying = false;
         this.isPaused = false;
         this.updateTransportUI();
-        this.updateProgress(0, this.score?.totalDurationBeats || 1, 0, 1);
+        this.updateProgress(0, this.score ? this.score.totalDurationBeats : 1, 0, 1);
         this.clearPDFCursor();
     }
 
     async exportWAV() {
         if (!this.score) return;
-
         this.showLoading('Rendering audio...');
         try {
             const blob = await this.engine.exportWAV(this.getActiveScore());
@@ -773,6 +1108,11 @@ class App {
         this.stop();
         this.score = null;
         this.fileName = '';
+        this.isPDF = false;
+        this.omrNotes = [];
+        this.omrSystems = [];
+        this.regions = [];
+        this.regionIdCounter = 0;
         this.pdfHandler.destroy();
         this.mutedParts.clear();
         this.pdfCursors = [];
@@ -783,11 +1123,10 @@ class App {
         this.pdfPreview.classList.add('hidden');
         this.pdfPreview.innerHTML = '';
         this.uploadSection.classList.remove('hidden');
-
         this.fileInput.value = '';
     }
 
-    // ── UI updates ──
+    // -- UI updates --
 
     updateTransportUI() {
         if (this.isPlaying && !this.isPaused) {
@@ -801,10 +1140,10 @@ class App {
 
     updateProgress(beat, totalBeats, elapsed, totalTime) {
         const ratio = totalBeats > 0 ? beat / totalBeats : 0;
-        this.progressBar.style.width = `${ratio * 100}%`;
+        this.progressBar.style.width = (ratio * 100) + '%';
         this.progressContainer.setAttribute('aria-valuenow', Math.round(ratio * 100));
-        this.timeDisplay.textContent = `${formatTime(elapsed)} / ${formatTime(totalTime)}`;
-        this.beatDisplay.textContent = `Beat ${Math.floor(beat)} / ${Math.floor(totalBeats)}`;
+        this.timeDisplay.textContent = formatTime(elapsed) + ' / ' + formatTime(totalTime);
+        this.beatDisplay.textContent = 'Beat ' + Math.floor(beat) + ' / ' + Math.floor(totalBeats);
         this.updatePDFCursor(beat);
     }
 
@@ -832,10 +1171,9 @@ function formatTime(seconds) {
     if (!seconds || !isFinite(seconds)) return '0:00';
     const m = Math.floor(seconds / 60);
     const s = Math.floor(seconds % 60);
-    return `${m}:${s.toString().padStart(2, '0')}`;
+    return m + ':' + s.toString().padStart(2, '0');
 }
 
-// ── Initialize ──
 document.addEventListener('DOMContentLoaded', () => {
     new App();
 });

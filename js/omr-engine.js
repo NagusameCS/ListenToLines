@@ -24,88 +24,51 @@ import { pitchToMidi } from './constants.js';
  * Returns a score object identical to MusicXML/MIDI parser output.
  */
 export async function recognizePages(canvases, onProgress) {
-    const allParts = [];
+    const allNotes = [];
+    const allSystems = [];  // geometry for region tool
     let beatOffset = 0;
 
     for (let p = 0; p < canvases.length; p++) {
         if (onProgress) onProgress(`Scanning page ${p + 1} of ${canvases.length}...`);
-        // Small async yield so the UI can update
         await sleep(10);
 
-        const pageNotes = processPage(canvases[p], beatOffset, p);
-        if (pageNotes.notes.length > 0) {
-            // Merge into running list
-            allParts.push(...pageNotes.notes);
-            beatOffset = pageNotes.nextBeat;
+        const pageResult = processPage(canvases[p], beatOffset, p);
+        if (pageResult.notes.length > 0) {
+            allNotes.push(...pageResult.notes);
+            beatOffset = pageResult.nextBeat;
         } else {
-            // Even if no notes found, advance a bit so pages don't overlap
             beatOffset += 16;
         }
+        allSystems.push(...pageResult.systems);
     }
 
-    if (allParts.length === 0) {
+    if (allNotes.length === 0) {
         return null;
     }
 
-    // Split notes by staff: staff 1 = treble (right hand), staff 2 = bass (left hand)
-    const trebleNotes = [];
-    const bassNotes = [];
-
-    for (const n of allParts) {
-        if (n.staff === 2) {
-            bassNotes.push(n);
-        } else {
-            trebleNotes.push(n);
-        }
-    }
-
-    const parts = [];
-
-    if (trebleNotes.length > 0) {
-        parts.push({
-            name: 'Right Hand',
-            program: 0,
-            channel: 0,
-            isDrum: false,
-            notes: trebleNotes
-        });
-    }
-
-    if (bassNotes.length > 0) {
-        parts.push({
-            name: 'Left Hand',
-            program: 0,
-            channel: 1,
-            isDrum: false,
-            notes: bassNotes
-        });
-    }
-
-    // Fallback: if no staff differentiation was detected, use single part
-    if (parts.length === 0) {
-        parts.push({
-            name: 'Piano',
-            program: 0,
-            channel: 0,
-            isDrum: false,
-            notes: allParts
-        });
-    }
-
     let totalDurationBeats = 0;
-    for (const n of allParts) {
+    for (const n of allNotes) {
         const end = n.startBeat + n.durationBeats;
         if (end > totalDurationBeats) totalDurationBeats = end;
     }
 
+    // Return flat notes + geometry; part assignment is done by the region tool
     return {
         title: 'PDF Sheet Music',
         composer: '',
-        parts,
+        parts: [{
+            name: 'All Notes',
+            program: 0,
+            channel: 0,
+            isDrum: false,
+            notes: allNotes
+        }],
         tempos: [{ beat: 0, bpm: 100 }],
         timeSignatures: [{ beat: 0, numerator: 4, denominator: 4 }],
         keySignatures: [{ beat: 0, fifths: 0, mode: 'major' }],
-        totalDurationBeats
+        totalDurationBeats,
+        _allNotes: allNotes,
+        _systems: allSystems
     };
 }
 
@@ -117,27 +80,40 @@ function processPage(canvas, beatOffset, pageIndex) {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     const imageData = ctx.getImageData(0, 0, w, h);
 
-    // Step 1: grayscale + binarize
     const gray = toGrayscale(imageData.data, w, h);
     const binary = adaptiveBinarize(gray, w, h);
-
-    // Step 2: detect staff systems via horizontal projection
     const staffSystems = detectStaffSystems(binary, w, h);
 
     if (staffSystems.length === 0) {
-        return { notes: [], nextBeat: beatOffset };
+        return { notes: [], systems: [], nextBeat: beatOffset };
     }
 
     const allNotes = [];
+    const systems = [];
     let currentBeat = beatOffset;
 
-    for (const system of staffSystems) {
-        const result = processStaffSystem(binary, w, h, system, currentBeat, pageIndex);
+    for (let si = 0; si < staffSystems.length; si++) {
+        const system = staffSystems[si];
+        const result = processStaffSystem(binary, w, h, system, currentBeat, pageIndex, si);
         allNotes.push(...result.notes);
         currentBeat = result.nextBeat;
+
+        // Export system geometry (normalized to page dimensions)
+        const staffSpace = system.staves[0].spacing;
+        systems.push({
+            pageIndex,
+            systemIdx: si,
+            top: Math.max(0, (system.top - staffSpace * 2) / h),
+            bottom: Math.min(1, (system.bottom + staffSpace * 2) / h),
+            staves: system.staves.map(s => ({
+                top: Math.max(0, (s.top - staffSpace) / h),
+                bottom: Math.min(1, (s.bottom + staffSpace) / h),
+                mid: ((s.top + s.bottom) / 2) / h
+            }))
+        });
     }
 
-    return { notes: allNotes, nextBeat: currentBeat };
+    return { notes: allNotes, systems, nextBeat: currentBeat };
 }
 
 // ── Image processing primitives ──
@@ -320,7 +296,7 @@ function groupIntoSystems(staves) {
 
 // ── Staff system processing ──
 
-function processStaffSystem(binary, w, h, system, beatOffset, pageIndex) {
+function processStaffSystem(binary, w, h, system, beatOffset, pageIndex, systemIdx) {
     const notes = [];
     const firstStaff = system.staves[0];
     const staffSpace = firstStaff.spacing;
@@ -374,9 +350,11 @@ function processStaffSystem(binary, w, h, system, beatOffset, pageIndex) {
             ornament: null,
             isDrum: false,
             _cx: nh.cx / w,
+            _cy: nh.cy / h,
             _systemTop: Math.max(0, (system.top - staffSpace * 2) / h),
             _systemBottom: Math.min(1, (system.bottom + staffSpace * 2) / h),
-            _pageIndex: pageIndex !== undefined ? pageIndex : 0
+            _pageIndex: pageIndex !== undefined ? pageIndex : 0,
+            _systemIdx: systemIdx !== undefined ? systemIdx : 0
         };
 
         nh.assignedDuration = durationBeats;
