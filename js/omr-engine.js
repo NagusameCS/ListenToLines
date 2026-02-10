@@ -318,7 +318,7 @@ function processStaffSystem(binary, w, h, system, beatOffset, pageIndex, systemI
     // Map each note head to pitch and rhythm
     let currentBeat = beatOffset;
     let prevX = -Infinity;
-    const chordThreshold = staffSpace * 0.8;
+    const chordThreshold = staffSpace * 1.5;  // generous threshold for cross-staff chords
 
     for (let i = 0; i < noteHeads.length; i++) {
         const nh = noteHeads[i];
@@ -330,7 +330,7 @@ function processStaffSystem(binary, w, h, system, beatOffset, pageIndex, systemI
         const pitch = yToPitch(nh.cy, system);
 
         // Determine duration from head type
-        const durationBeats = headToDuration(nh, staffSpace, binary, w, h);
+        const durationBeats = headToDuration(nh, staffSpace);
 
         if (!isChord) {
             currentBeat += (i > 0 ? noteHeads[i - 1].assignedDuration || 1 : 0);

@@ -934,6 +934,7 @@ class App {
                         beat: note.startBeat,
                         cx: note._cx,
                         pageIndex: note._pageIndex,
+                        systemIdx: note._systemIdx !== undefined ? note._systemIdx : -1,
                         systemTop: note._systemTop || 0,
                         systemBottom: note._systemBottom || 1
                     });
@@ -943,11 +944,15 @@ class App {
 
         this.pdfTimeline.sort((a, b) => a.beat - b.beat);
 
+        // Deduplicate: keep one entry per beat, but never merge across systems
         if (this.pdfTimeline.length > 1) {
             const deduped = [this.pdfTimeline[0]];
             for (let i = 1; i < this.pdfTimeline.length; i++) {
-                if (this.pdfTimeline[i].beat - deduped[deduped.length - 1].beat > 0.01) {
-                    deduped.push(this.pdfTimeline[i]);
+                const prev = deduped[deduped.length - 1];
+                const cur = this.pdfTimeline[i];
+                const sameSys = cur.pageIndex === prev.pageIndex && cur.systemIdx === prev.systemIdx;
+                if (!sameSys || cur.beat - prev.beat > 0.01) {
+                    deduped.push(cur);
                 }
             }
             this.pdfTimeline = deduped;
@@ -968,23 +973,34 @@ class App {
             else hi = mid - 1;
         }
 
-        if (lo < tl.length - 1) {
-            const a = tl[lo];
-            const b = tl[lo + 1];
-            const t = (beat - a.beat) / (b.beat - a.beat);
+        const a = tl[lo];
 
-            if (a.pageIndex === b.pageIndex) {
+        // Only interpolate within the same page AND same system
+        if (lo < tl.length - 1) {
+            const b = tl[lo + 1];
+            const sameSystem = a.pageIndex === b.pageIndex && a.systemIdx === b.systemIdx;
+
+            if (sameSystem) {
+                const t = (beat - a.beat) / (b.beat - a.beat);
                 return {
                     beat,
                     cx: a.cx + t * (b.cx - a.cx),
                     pageIndex: a.pageIndex,
-                    systemTop: t < 0.5 ? a.systemTop : b.systemTop,
-                    systemBottom: t < 0.5 ? a.systemBottom : b.systemBottom
+                    systemTop: a.systemTop,
+                    systemBottom: a.systemBottom
                 };
             }
         }
 
-        return tl[lo];
+        // At a system or page boundary: snap to nearest entry
+        if (lo < tl.length - 1) {
+            const b = tl[lo + 1];
+            const distA = beat - a.beat;
+            const distB = b.beat - beat;
+            return distB < distA ? b : a;
+        }
+
+        return a;
     }
 
     updatePDFCursor(beat) {
@@ -1007,16 +1023,39 @@ class App {
 
         const sysTop = pos.systemTop * 100;
         const sysHeight = (pos.systemBottom - pos.systemTop) * 100;
+        const newLeft = pos.cx * 100;
+        const newTop = sysTop;
+
+        // Detect system jump: cursor top changed significantly or x jumped backwards
+        const prevTop = parseFloat(cursor.style.top) || 0;
+        const prevLeft = parseFloat(cursor.style.left) || 0;
+        const jumped = Math.abs(newTop - prevTop) > 3 || (newLeft < prevLeft - 20);
+
+        if (jumped) {
+            // Snap without CSS transition
+            cursor.style.transition = 'none';
+            if (highlight) highlight.style.transition = 'none';
+        }
 
         cursor.classList.add('active');
-        cursor.style.left = (pos.cx * 100) + '%';
-        cursor.style.top = sysTop + '%';
+        cursor.style.left = newLeft + '%';
+        cursor.style.top = newTop + '%';
         cursor.style.height = sysHeight + '%';
 
         if (highlight) {
             highlight.classList.add('active');
             highlight.style.top = sysTop + '%';
             highlight.style.height = sysHeight + '%';
+        }
+
+        if (jumped) {
+            // Force reflow then restore transition
+            cursor.offsetHeight;
+            cursor.style.transition = '';
+            if (highlight) {
+                highlight.offsetHeight;
+                highlight.style.transition = '';
+            }
         }
 
         const wrapper = cursor.parentElement;
