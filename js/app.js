@@ -365,45 +365,124 @@ class App {
         this.mutedParts.clear();
 
         this.score.parts.forEach((part, index) => {
-            const el = document.createElement('div');
-            el.className = 'part-item';
-
-            el.innerHTML = `
-                <button class="part-toggle active" data-index="${index}" title="Toggle mute">
-                    <svg class="icon-sound" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
-                        <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
-                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
-                    </svg>
-                    <svg class="icon-muted hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
-                        <line x1="23" y1="9" x2="17" y2="15"></line>
-                        <line x1="17" y1="9" x2="23" y2="15"></line>
-                    </svg>
-                </button>
-                <span class="part-name">${part.name || 'Part'}</span>
-                <span class="part-notes">${part.notes.length} notes</span>
-            `;
-
-            // Build and insert instrument picker
-            const select = this.buildInstrumentSelect(part.program, part.isDrum);
-            select.dataset.index = index;
-            const notesSpan = el.querySelector('.part-notes');
-            el.insertBefore(select, notesSpan);
-
-            const toggle = el.querySelector('.part-toggle');
-            toggle.addEventListener('click', () => {
-                this.togglePartMute(index, toggle);
-            });
-
-            select.addEventListener('change', (e) => {
-                this.changeInstrument(index, parseInt(e.target.value));
-            });
-
-            this.partsContainer.appendChild(el);
+            this.buildPartItem(part, index);
         });
 
         this.updateTransportUI();
+    }
+
+    buildPartItem(part, index) {
+        const el = document.createElement('div');
+        el.className = 'part-item';
+        el.dataset.partIndex = index;
+
+        const noteCount = part.notes.length;
+        const startBeat = noteCount > 0 ? Math.floor(part.notes[0].startBeat) : 0;
+        const endBeat = noteCount > 0 ? Math.ceil(part.notes[noteCount - 1].startBeat + part.notes[noteCount - 1].durationBeats) : 0;
+        const rangeLabel = part._sectionOf ? ` (beats ${startBeat}-${endBeat})` : '';
+
+        el.innerHTML = `
+            <button class="part-toggle active" data-index="${index}" title="Toggle mute">
+                <svg class="icon-sound" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                    <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+                    <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+                </svg>
+                <svg class="icon-muted hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+                    <line x1="23" y1="9" x2="17" y2="15"></line>
+                    <line x1="17" y1="9" x2="23" y2="15"></line>
+                </svg>
+            </button>
+            <span class="part-name">${part.name || 'Part'}${rangeLabel}</span>
+            <span class="part-notes">${noteCount} notes</span>
+        `;
+
+        // Build and insert instrument picker
+        const select = this.buildInstrumentSelect(part.program, part.isDrum);
+        select.dataset.index = index;
+        const notesSpan = el.querySelector('.part-notes');
+        el.insertBefore(select, notesSpan);
+
+        // Add split button (only if part has enough notes)
+        if (!part.isDrum && noteCount > 4) {
+            const splitBtn = document.createElement('button');
+            splitBtn.className = 'btn-icon btn-split';
+            splitBtn.title = 'Split at current beat';
+            splitBtn.innerHTML = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="2" x2="12" y2="22"></line><polyline points="8 6 4 2 8 2"></polyline><polyline points="16 6 20 2 16 2"></polyline></svg>`;
+            splitBtn.addEventListener('click', () => this.splitPartAtBeat(index));
+            el.insertBefore(splitBtn, notesSpan);
+        }
+
+        const toggle = el.querySelector('.part-toggle');
+        toggle.addEventListener('click', () => {
+            this.togglePartMute(index, toggle);
+        });
+
+        select.addEventListener('change', (e) => {
+            this.changeInstrument(index, parseInt(e.target.value));
+        });
+
+        this.partsContainer.appendChild(el);
+    }
+
+    splitPartAtBeat(index) {
+        const part = this.score.parts[index];
+        const splitBeat = this.engine.currentBeat || (this.score.totalDurationBeats / 2);
+
+        if (splitBeat <= 0 || splitBeat >= this.score.totalDurationBeats) {
+            this.showError('Play to the position where you want to split, then click split');
+            return;
+        }
+
+        const beforeNotes = part.notes.filter(n => n.startBeat < splitBeat);
+        const afterNotes = part.notes.filter(n => n.startBeat >= splitBeat);
+
+        if (beforeNotes.length === 0 || afterNotes.length === 0) {
+            this.showError('Split position has no notes on one side');
+            return;
+        }
+
+        const baseName = part.name || 'Part';
+        const partA = {
+            ...part,
+            name: `${baseName} (A)`,
+            notes: beforeNotes,
+            _sectionOf: baseName
+        };
+        const partB = {
+            ...part,
+            name: `${baseName} (B)`,
+            notes: afterNotes,
+            _sectionOf: baseName
+        };
+
+        // Replace the original part with the two sections
+        this.score.parts.splice(index, 1, partA, partB);
+
+        // Update muted parts indices
+        const newMuted = new Set();
+        for (const m of this.mutedParts) {
+            if (m < index) newMuted.add(m);
+            else if (m === index) { /* removed */ }
+            else newMuted.add(m + 1); // shift up by 1
+        }
+        this.mutedParts = newMuted;
+
+        // Rebuild the timeline if present
+        this.buildPDFTimeline();
+
+        // Re-render parts list
+        this.partsContainer.innerHTML = '';
+        this.score.parts.forEach((p, i) => this.buildPartItem(p, i));
+
+        // Restart playback if active
+        if (this.isPlaying && !this.isPaused) {
+            const beat = this.engine.currentBeat;
+            this.engine.stop();
+            this.isPlaying = true;
+            this.engine.play(this.getActiveScore(), beat);
+        }
     }
 
     togglePartMute(index, btn) {
@@ -469,6 +548,7 @@ class App {
         const part = this.score.parts[index];
         if (part.isDrum || part.program === newProgram) return;
 
+        const oldProgram = part.program;
         part.program = newProgram;
 
         await this.engine.init();
@@ -476,7 +556,7 @@ class App {
         await this.engine.loadInstrument(newProgram);
         this.hideLoading();
 
-        // Restart playback if currently playing
+        // Restart playback if currently playing so new instrument sounds immediately
         if (this.isPlaying && !this.isPaused) {
             const beat = this.engine.currentBeat;
             this.engine.stop();
@@ -489,6 +569,12 @@ class App {
                 this.updateTransportUI();
                 this.showError('Playback failed: ' + (err.message || 'Unknown error'));
             }
+        } else if (this.isPlaying && this.isPaused) {
+            // If paused, stop and reset so next play uses the new instrument
+            this.engine.stop();
+            this.isPlaying = false;
+            this.isPaused = false;
+            this.updateTransportUI();
         }
     }
 
@@ -580,13 +666,19 @@ class App {
         const cursor = this.pdfCursors[pageIdx];
         const highlight = this.pdfHighlights[pageIdx];
 
+        // Position cursor within the system band only (not full page height)
+        const sysTop = pos.systemTop * 100;
+        const sysHeight = (pos.systemBottom - pos.systemTop) * 100;
+
         cursor.classList.add('active');
         cursor.style.left = `${pos.cx * 100}%`;
+        cursor.style.top = `${sysTop}%`;
+        cursor.style.height = `${sysHeight}%`;
 
         if (highlight) {
             highlight.classList.add('active');
-            highlight.style.top = `${pos.systemTop * 100}%`;
-            highlight.style.height = `${(pos.systemBottom - pos.systemTop) * 100}%`;
+            highlight.style.top = `${sysTop}%`;
+            highlight.style.height = `${sysHeight}%`;
         }
 
         // Auto-scroll to active page if off-screen

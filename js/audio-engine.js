@@ -56,65 +56,140 @@ export class AudioEngine {
 
     // ── Load instrument samples ──
 
+    /**
+     * Parse a SoundFont JS bundle into note name -> data URI map.
+     * Format: MIDI.Soundfont.instrument_name = { "C4": "data:audio/mp3;base64,...", ... };
+     */
+    parseSoundfontJS(text) {
+        // Extract the object literal between the first { and last }
+        const start = text.indexOf('{', text.indexOf('='));
+        const end = text.lastIndexOf('}');
+        if (start === -1 || end === -1) return {};
+
+        // The keys are quoted note names, values are quoted data URIs
+        const entries = {};
+        const re = /"([A-Gb#]+\d)"\s*:\s*"(data:audio\/mp3;base64,[^"]+)"/g;
+        let m;
+        while ((m = re.exec(text)) !== null) {
+            entries[m[1]] = m[2];
+        }
+        return entries;
+    }
+
+    /**
+     * Convert a base64 data URI to an AudioBuffer
+     */
+    async decodeDataURI(dataURI) {
+        const base64 = dataURI.split(',')[1];
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+            bytes[i] = binary.charCodeAt(i);
+        }
+        return this.ctx.decodeAudioData(bytes.buffer);
+    }
+
+    /**
+     * Map a note name string (e.g. "C4", "Db5") to MIDI number
+     */
+    noteNameToMidi(name) {
+        const match = name.match(/^([A-G]b?)(-?\d+)$/);
+        if (!match) return null;
+        const noteMap = { 'C': 0, 'Db': 1, 'D': 2, 'Eb': 3, 'E': 4, 'F': 5,
+                          'Gb': 6, 'G': 7, 'Ab': 8, 'A': 9, 'Bb': 10, 'B': 11 };
+        const semitone = noteMap[match[1]];
+        if (semitone === undefined) return null;
+        const octave = parseInt(match[2]);
+        return (octave + 1) * 12 + semitone;
+    }
+
     async loadInstrument(program) {
         if (this.instruments[program]) return this.instruments[program];
 
         const name = gmToSoundfontName(program);
-        const url = `${SOUNDFONT_URL}/${name}-mp3`;
+        const url = `${SOUNDFONT_URL}/${name}-mp3.js`;
 
         try {
+            const response = await fetch(url);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const text = await response.text();
+            const noteMap = this.parseSoundfontJS(text);
+
             const buffers = {};
-            // Load a range of notes for the instrument
-            const notesToLoad = [];
-            for (let midi = 21; midi <= 108; midi += 3) {
-                notesToLoad.push(midi);
+            // Decode a practical subset of notes (every 3 semitones) to limit memory
+            const noteEntries = Object.entries(noteMap);
+            const decodePromises = [];
+
+            for (const [noteName, dataURI] of noteEntries) {
+                const midi = this.noteNameToMidi(noteName);
+                if (midi === null || midi < 21 || midi > 108) continue;
+                // Load every note for full coverage
+                decodePromises.push(
+                    this.decodeDataURI(dataURI)
+                        .then(buf => { buffers[midi] = buf; })
+                        .catch(() => { /* skip corrupted sample */ })
+                );
             }
 
-            const loadPromises = notesToLoad.map(async (midi) => {
-                const noteName = midiToNoteName(midi);
-                const sampleUrl = `${url}/${noteName}.mp3`;
-                try {
-                    const response = await fetch(sampleUrl);
-                    if (!response.ok) return;
-                    const arrayBuf = await response.arrayBuffer();
-                    const audioBuf = await this.ctx.decodeAudioData(arrayBuf);
-                    buffers[midi] = audioBuf;
-                } catch (e) {
-                    // Skip unavailable notes
-                }
-            });
-
-            await Promise.all(loadPromises);
+            await Promise.all(decodePromises);
             this.instruments[program] = { buffers, name };
             return this.instruments[program];
         } catch (e) {
-            console.warn(`Failed to load instrument ${name}:`, e);
-            // Fallback: use oscillator synthesis
-            this.instruments[program] = { buffers: {}, name, useSynth: true };
-            return this.instruments[program];
+            console.warn(`Failed to load instrument ${name}, trying individual samples:`, e);
+            // Fallback: try loading a few individual mp3 files
+            return this.loadInstrumentFallback(program, name);
         }
+    }
+
+    async loadInstrumentFallback(program, name) {
+        const url = `${SOUNDFONT_URL}/${name}-mp3`;
+        const buffers = {};
+        const notesToLoad = [];
+        for (let midi = 21; midi <= 108; midi += 3) {
+            notesToLoad.push(midi);
+        }
+
+        await Promise.all(notesToLoad.map(async (midi) => {
+            const noteName = midiToNoteName(midi);
+            try {
+                const response = await fetch(`${url}/${noteName}.mp3`);
+                if (!response.ok) return;
+                const arrayBuf = await response.arrayBuffer();
+                buffers[midi] = await this.ctx.decodeAudioData(arrayBuf);
+            } catch (e) { /* skip */ }
+        }));
+
+        const instrument = { buffers, name, useSynth: Object.keys(buffers).length === 0 };
+        this.instruments[program] = instrument;
+        return instrument;
     }
 
     async loadPercussion() {
         if (this.instruments['percussion']) return this.instruments['percussion'];
 
-        // Use a noise-based percussion synthesis fallback
-        this.instruments['percussion'] = { buffers: {}, name: 'percussion', useSynth: true, isDrum: true };
+        const name = 'synth_drum';
+        const url = `${SOUNDFONT_URL}/${name}-mp3.js`;
 
-        // Try loading some basic percussion
-        const percUrl = `${SOUNDFONT_URL}/synth_drum-mp3`;
         try {
-            for (const midi of [35, 36, 38, 40, 42, 44, 46, 49, 51]) {
-                const noteName = midiToNoteName(midi);
+            const response = await fetch(url);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            const text = await response.text();
+            const noteMap = this.parseSoundfontJS(text);
+
+            const buffers = {};
+            for (const [noteName, dataURI] of Object.entries(noteMap)) {
+                const midi = this.noteNameToMidi(noteName);
+                if (midi === null) continue;
                 try {
-                    const response = await fetch(`${percUrl}/${noteName}.mp3`);
-                    if (response.ok) {
-                        const buf = await response.arrayBuffer();
-                        this.instruments['percussion'].buffers[midi] = await this.ctx.decodeAudioData(buf);
-                    }
+                    buffers[midi] = await this.decodeDataURI(dataURI);
                 } catch (e) { /* skip */ }
             }
-        } catch (e) { /* fallback to synth */ }
+
+            this.instruments['percussion'] = { buffers, name, isDrum: true };
+        } catch (e) {
+            console.warn('Failed to load percussion bundle, using synth fallback');
+            this.instruments['percussion'] = { buffers: {}, name: 'percussion', useSynth: true, isDrum: true };
+        }
 
         return this.instruments['percussion'];
     }

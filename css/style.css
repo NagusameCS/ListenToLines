@@ -433,6 +433,27 @@ header p {
     outline-offset: 2px;
 }
 
+.btn-split {
+    width: 22px;
+    height: 22px;
+    flex-shrink: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--white);
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    transition: border-color var(--transition), background var(--transition);
+    color: var(--fg-muted);
+}
+
+.btn-split:hover {
+    border-color: var(--accent);
+    background: var(--bg);
+    color: var(--fg);
+}
+
 .part-notes {
     color: var(--fg-dim);
     font-size: 0.7rem;
@@ -480,30 +501,29 @@ header p {
 
 .pdf-cursor {
     position: absolute;
-    top: 0;
-    bottom: 0;
     width: 2px;
     background: var(--accent);
     pointer-events: none;
     opacity: 0;
-    transition: left 80ms linear, opacity 150ms ease;
+    transition: left 80ms linear, top 60ms ease, height 60ms ease, opacity 150ms ease;
     z-index: 2;
+    border-radius: 1px;
 }
 
 .pdf-cursor.active {
-    opacity: 0.7;
+    opacity: 0.8;
 }
 
 .pdf-system-highlight {
     position: absolute;
     left: 0;
     right: 0;
-    background: rgba(17, 17, 17, 0.04);
-    border-top: 1px solid rgba(17, 17, 17, 0.06);
-    border-bottom: 1px solid rgba(17, 17, 17, 0.06);
+    background: rgba(17, 17, 17, 0.03);
+    border-top: 1px solid rgba(17, 17, 17, 0.05);
+    border-bottom: 1px solid rgba(17, 17, 17, 0.05);
     pointer-events: none;
     opacity: 0;
-    transition: top 100ms ease, height 100ms ease, opacity 150ms ease;
+    transition: top 200ms ease, height 200ms ease, opacity 200ms ease;
     z-index: 1;
 }
 

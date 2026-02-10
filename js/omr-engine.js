@@ -47,7 +47,51 @@ export async function recognizePages(canvases, onProgress) {
         return null;
     }
 
-    // Group notes: for now single part (piano)
+    // Split notes by staff: staff 1 = treble (right hand), staff 2 = bass (left hand)
+    const trebleNotes = [];
+    const bassNotes = [];
+
+    for (const n of allParts) {
+        if (n.staff === 2) {
+            bassNotes.push(n);
+        } else {
+            trebleNotes.push(n);
+        }
+    }
+
+    const parts = [];
+
+    if (trebleNotes.length > 0) {
+        parts.push({
+            name: 'Right Hand',
+            program: 0,
+            channel: 0,
+            isDrum: false,
+            notes: trebleNotes
+        });
+    }
+
+    if (bassNotes.length > 0) {
+        parts.push({
+            name: 'Left Hand',
+            program: 0,
+            channel: 1,
+            isDrum: false,
+            notes: bassNotes
+        });
+    }
+
+    // Fallback: if no staff differentiation was detected, use single part
+    if (parts.length === 0) {
+        parts.push({
+            name: 'Piano',
+            program: 0,
+            channel: 0,
+            isDrum: false,
+            notes: allParts
+        });
+    }
+
     let totalDurationBeats = 0;
     for (const n of allParts) {
         const end = n.startBeat + n.durationBeats;
@@ -57,13 +101,7 @@ export async function recognizePages(canvases, onProgress) {
     return {
         title: 'PDF Sheet Music',
         composer: '',
-        parts: [{
-            name: 'Piano',
-            program: 0,
-            channel: 0,
-            isDrum: false,
-            notes: allParts
-        }],
+        parts,
         tempos: [{ beat: 0, bpm: 100 }],
         timeSignatures: [{ beat: 0, numerator: 4, denominator: 4 }],
         keySignatures: [{ beat: 0, fifths: 0, mode: 'major' }],
