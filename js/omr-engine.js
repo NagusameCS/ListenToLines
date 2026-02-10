@@ -32,7 +32,7 @@ export async function recognizePages(canvases, onProgress) {
         // Small async yield so the UI can update
         await sleep(10);
 
-        const pageNotes = processPage(canvases[p], beatOffset);
+        const pageNotes = processPage(canvases[p], beatOffset, p);
         if (pageNotes.notes.length > 0) {
             // Merge into running list
             allParts.push(...pageNotes.notes);
@@ -73,7 +73,7 @@ export async function recognizePages(canvases, onProgress) {
 
 // ── Page processing ──
 
-function processPage(canvas, beatOffset) {
+function processPage(canvas, beatOffset, pageIndex) {
     const w = canvas.width;
     const h = canvas.height;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -94,7 +94,7 @@ function processPage(canvas, beatOffset) {
     let currentBeat = beatOffset;
 
     for (const system of staffSystems) {
-        const result = processStaffSystem(binary, w, h, system, currentBeat);
+        const result = processStaffSystem(binary, w, h, system, currentBeat, pageIndex);
         allNotes.push(...result.notes);
         currentBeat = result.nextBeat;
     }
@@ -282,7 +282,7 @@ function groupIntoSystems(staves) {
 
 // ── Staff system processing ──
 
-function processStaffSystem(binary, w, h, system, beatOffset) {
+function processStaffSystem(binary, w, h, system, beatOffset, pageIndex) {
     const notes = [];
     const firstStaff = system.staves[0];
     const staffSpace = firstStaff.spacing;
@@ -334,7 +334,11 @@ function processStaffSystem(binary, w, h, system, beatOffset) {
             staff: pitch.staffIndex + 1,
             isGrace: false,
             ornament: null,
-            isDrum: false
+            isDrum: false,
+            _cx: nh.cx / w,
+            _systemTop: Math.max(0, (system.top - staffSpace * 2) / h),
+            _systemBottom: Math.min(1, (system.bottom + staffSpace * 2) / h),
+            _pageIndex: pageIndex !== undefined ? pageIndex : 0
         };
 
         nh.assignedDuration = durationBeats;

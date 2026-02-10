@@ -7,7 +7,7 @@ import { parseMusicXML } from './musicxml-parser.js';
 import { parseMIDI } from './midi-parser.js';
 import { AudioEngine } from './audio-engine.js';
 import { PDFHandler } from './pdf-handler.js';
-import { GM_INSTRUMENTS } from './constants.js';
+import { GM_INSTRUMENTS, GM_CATEGORIES } from './constants.js';
 
 class App {
     constructor() {
@@ -19,6 +19,9 @@ class App {
         this.isPaused = false;
         this.isLoading = false;
         this.mutedParts = new Set();
+        this.pdfCursors = [];
+        this.pdfHighlights = [];
+        this.pdfTimeline = [];
 
         this.initDOM();
         this.initEvents();
@@ -118,7 +121,7 @@ class App {
 
         // Keyboard shortcuts
         document.addEventListener('keydown', (e) => {
-            if (e.target.tagName === 'INPUT') return;
+            if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
             if (e.code === 'Space') {
                 e.preventDefault();
                 if (this.isPlaying) this.togglePause();
@@ -136,6 +139,7 @@ class App {
             this.isPlaying = false;
             this.isPaused = false;
             this.updateTransportUI();
+            this.clearPDFCursor();
         };
     }
 
@@ -214,6 +218,7 @@ class App {
         } else if (result.type === 'omr-score' && result.score) {
             // OMR succeeded -- set score and show player with PDF preview
             this.score = result.score;
+            this.buildPDFTimeline();
             this.showLoading('Loading instruments...');
             await this.preparePlayback();
             this.showPDFPages(result.pages);
@@ -259,17 +264,32 @@ class App {
     // ── PDF Preview ──
 
     showPDFPages(pages) {
-        // Show rendered pages below the player controls
+        // Show rendered pages below the player controls with playback overlay
         if (!pages || pages.length === 0) return;
         this.pdfPreview.classList.remove('hidden');
         this.pdfPreview.innerHTML = '';
+        this.pdfCursors = [];
+        this.pdfHighlights = [];
 
-        for (const canvas of pages) {
+        for (let i = 0; i < pages.length; i++) {
             const wrapper = document.createElement('div');
             wrapper.className = 'pdf-page';
+
+            const canvas = pages[i];
             canvas.style.width = '100%';
             canvas.style.height = 'auto';
             wrapper.appendChild(canvas);
+
+            const highlight = document.createElement('div');
+            highlight.className = 'pdf-system-highlight';
+            wrapper.appendChild(highlight);
+
+            const cursor = document.createElement('div');
+            cursor.className = 'pdf-cursor';
+            wrapper.appendChild(cursor);
+
+            this.pdfCursors.push(cursor);
+            this.pdfHighlights.push(highlight);
             this.pdfPreview.appendChild(wrapper);
         }
     }
@@ -340,16 +360,13 @@ class App {
         }
         this.scoreInfo.textContent = infoText;
 
-        // Build parts list
+        // Build parts list with instrument pickers
         this.partsContainer.innerHTML = '';
         this.mutedParts.clear();
 
         this.score.parts.forEach((part, index) => {
             const el = document.createElement('div');
             el.className = 'part-item';
-
-            const instrumentName = part.isDrum ? 'Percussion' :
-                (GM_INSTRUMENTS[part.program] || 'Unknown').replace(/_/g, ' ');
 
             el.innerHTML = `
                 <button class="part-toggle active" data-index="${index}" title="Toggle mute">
@@ -364,14 +381,23 @@ class App {
                         <line x1="17" y1="9" x2="23" y2="15"></line>
                     </svg>
                 </button>
-                <span class="part-name">${part.name || instrumentName}</span>
-                <span class="part-instrument">${instrumentName}</span>
+                <span class="part-name">${part.name || 'Part'}</span>
                 <span class="part-notes">${part.notes.length} notes</span>
             `;
+
+            // Build and insert instrument picker
+            const select = this.buildInstrumentSelect(part.program, part.isDrum);
+            select.dataset.index = index;
+            const notesSpan = el.querySelector('.part-notes');
+            el.insertBefore(select, notesSpan);
 
             const toggle = el.querySelector('.part-toggle');
             toggle.addEventListener('click', () => {
                 this.togglePartMute(index, toggle);
+            });
+
+            select.addEventListener('change', (e) => {
+                this.changeInstrument(index, parseInt(e.target.value));
             });
 
             this.partsContainer.appendChild(el);
@@ -407,6 +433,181 @@ class App {
             ...this.score,
             parts: this.score.parts.filter((_, i) => !this.mutedParts.has(i))
         };
+    }
+
+    // ── Instrument picker ──
+
+    buildInstrumentSelect(currentProgram, isDrum) {
+        const select = document.createElement('select');
+        select.className = 'part-instrument-select';
+
+        if (isDrum) {
+            const opt = document.createElement('option');
+            opt.textContent = 'Percussion';
+            select.appendChild(opt);
+            select.disabled = true;
+            return select;
+        }
+
+        for (const cat of GM_CATEGORIES) {
+            const group = document.createElement('optgroup');
+            group.label = cat.name;
+            for (let i = cat.start; i <= cat.end; i++) {
+                const opt = document.createElement('option');
+                opt.value = i;
+                opt.textContent = GM_INSTRUMENTS[i].replace(/_/g, ' ');
+                if (i === currentProgram) opt.selected = true;
+                group.appendChild(opt);
+            }
+            select.appendChild(group);
+        }
+
+        return select;
+    }
+
+    async changeInstrument(index, newProgram) {
+        const part = this.score.parts[index];
+        if (part.isDrum || part.program === newProgram) return;
+
+        part.program = newProgram;
+
+        await this.engine.init();
+        this.showLoading('Loading instrument...');
+        await this.engine.loadInstrument(newProgram);
+        this.hideLoading();
+
+        // Restart playback if currently playing
+        if (this.isPlaying && !this.isPaused) {
+            const beat = this.engine.currentBeat;
+            this.engine.stop();
+            this.isPlaying = true;
+            this.updateTransportUI();
+            try {
+                await this.engine.play(this.getActiveScore(), beat);
+            } catch (err) {
+                this.isPlaying = false;
+                this.updateTransportUI();
+                this.showError('Playback failed: ' + (err.message || 'Unknown error'));
+            }
+        }
+    }
+
+    // ── PDF playback overlay ──
+
+    buildPDFTimeline() {
+        this.pdfTimeline = [];
+        if (!this.score) return;
+
+        for (const part of this.score.parts) {
+            for (const note of part.notes) {
+                if (note._pageIndex !== undefined && note._cx !== undefined) {
+                    this.pdfTimeline.push({
+                        beat: note.startBeat,
+                        cx: note._cx,
+                        pageIndex: note._pageIndex,
+                        systemTop: note._systemTop || 0,
+                        systemBottom: note._systemBottom || 1
+                    });
+                }
+            }
+        }
+
+        this.pdfTimeline.sort((a, b) => a.beat - b.beat);
+
+        // Deduplicate: keep one entry per distinct beat
+        if (this.pdfTimeline.length > 1) {
+            const deduped = [this.pdfTimeline[0]];
+            for (let i = 1; i < this.pdfTimeline.length; i++) {
+                if (this.pdfTimeline[i].beat - deduped[deduped.length - 1].beat > 0.01) {
+                    deduped.push(this.pdfTimeline[i]);
+                }
+            }
+            this.pdfTimeline = deduped;
+        }
+    }
+
+    findTimelinePosition(beat) {
+        const tl = this.pdfTimeline;
+        if (!tl || tl.length === 0) return null;
+
+        if (beat <= tl[0].beat) return tl[0];
+        if (beat >= tl[tl.length - 1].beat) return tl[tl.length - 1];
+
+        // Binary search for the last entry at or before this beat
+        let lo = 0, hi = tl.length - 1;
+        while (lo < hi) {
+            const mid = (lo + hi + 1) >> 1;
+            if (tl[mid].beat <= beat) lo = mid;
+            else hi = mid - 1;
+        }
+
+        // Interpolate x position between this entry and the next
+        if (lo < tl.length - 1) {
+            const a = tl[lo];
+            const b = tl[lo + 1];
+            const t = (beat - a.beat) / (b.beat - a.beat);
+
+            if (a.pageIndex === b.pageIndex) {
+                return {
+                    beat,
+                    cx: a.cx + t * (b.cx - a.cx),
+                    pageIndex: a.pageIndex,
+                    systemTop: t < 0.5 ? a.systemTop : b.systemTop,
+                    systemBottom: t < 0.5 ? a.systemBottom : b.systemBottom
+                };
+            }
+        }
+
+        return tl[lo];
+    }
+
+    updatePDFCursor(beat) {
+        if (!this.pdfCursors || this.pdfCursors.length === 0) return;
+
+        const pos = this.findTimelinePosition(beat);
+
+        // Hide all cursors and highlights
+        for (let i = 0; i < this.pdfCursors.length; i++) {
+            this.pdfCursors[i].classList.remove('active');
+            if (this.pdfHighlights[i]) this.pdfHighlights[i].classList.remove('active');
+        }
+
+        if (!pos || !this.isPlaying) return;
+
+        const pageIdx = pos.pageIndex;
+        if (pageIdx >= this.pdfCursors.length) return;
+
+        const cursor = this.pdfCursors[pageIdx];
+        const highlight = this.pdfHighlights[pageIdx];
+
+        cursor.classList.add('active');
+        cursor.style.left = `${pos.cx * 100}%`;
+
+        if (highlight) {
+            highlight.classList.add('active');
+            highlight.style.top = `${pos.systemTop * 100}%`;
+            highlight.style.height = `${(pos.systemBottom - pos.systemTop) * 100}%`;
+        }
+
+        // Auto-scroll to active page if off-screen
+        const wrapper = cursor.parentElement;
+        if (wrapper && !this.isElementInViewport(wrapper)) {
+            wrapper.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+    }
+
+    clearPDFCursor() {
+        if (this.pdfCursors) {
+            for (const c of this.pdfCursors) c.classList.remove('active');
+        }
+        if (this.pdfHighlights) {
+            for (const h of this.pdfHighlights) h.classList.remove('active');
+        }
+    }
+
+    isElementInViewport(el) {
+        const rect = el.getBoundingClientRect();
+        return rect.top >= -rect.height && rect.bottom <= window.innerHeight + rect.height;
     }
 
     // ── Transport ──
@@ -455,6 +656,7 @@ class App {
         this.isPaused = false;
         this.updateTransportUI();
         this.updateProgress(0, this.score?.totalDurationBeats || 1, 0, 1);
+        this.clearPDFCursor();
     }
 
     async exportWAV() {
@@ -481,6 +683,9 @@ class App {
         this.fileName = '';
         this.pdfHandler.destroy();
         this.mutedParts.clear();
+        this.pdfCursors = [];
+        this.pdfHighlights = [];
+        this.pdfTimeline = [];
 
         this.playerSection.classList.add('hidden');
         this.pdfPreview.classList.add('hidden');
@@ -508,6 +713,7 @@ class App {
         this.progressContainer.setAttribute('aria-valuenow', Math.round(ratio * 100));
         this.timeDisplay.textContent = `${formatTime(elapsed)} / ${formatTime(totalTime)}`;
         this.beatDisplay.textContent = `Beat ${Math.floor(beat)} / ${Math.floor(totalBeats)}`;
+        this.updatePDFCursor(beat);
     }
 
     showLoading(text) {
