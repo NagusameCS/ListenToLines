@@ -1,15 +1,16 @@
 /**
  * PDF Handler
- * Uses Audiveris (OMR via a local WASM approach is not yet viable at browser-level)
- * so instead we use a practical approach:
- * 
- * 1. Renders PDF pages to canvas using PDF.js
- * 2. Attempts to extract embedded MusicXML metadata
- * 3. Shows rendered pages for visual reference
- * 4. Provides integration hooks for future OMR
- * 
+ * Processes PDF sheet music for playback:
+ *
+ * 1. Renders PDF pages to high-res canvas using PDF.js
+ * 2. Checks for embedded MusicXML attachments (extracts directly)
+ * 3. Runs Optical Music Recognition (OMR) on rendered pages
+ * 4. Returns a playable score object
+ *
  * Also supports direct image-based sheet music files.
  */
+
+import { recognizePages } from './omr-engine.js';
 
 const PDFJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.min.mjs';
 const PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.4.168/pdf.worker.min.mjs';
@@ -34,7 +35,7 @@ export class PDFHandler {
      * Load a PDF file (ArrayBuffer)
      * Returns rendered pages and any extractable music data
      */
-    async load(arrayBuffer) {
+    async load(arrayBuffer, onProgress) {
         const pdfjs = await loadPDFJS();
 
         const loadingTask = pdfjs.getDocument({
@@ -52,23 +53,31 @@ export class PDFHandler {
             return { type: 'musicxml', data: musicXml };
         }
 
-        // Check for embedded text that might be LilyPond or ABC notation
-        const textContent = await this.extractText();
-
-        // Render all pages as images for display
+        // Render all pages at high resolution for OMR
+        if (onProgress) onProgress('Rendering PDF pages...');
         const renderedPages = [];
         for (let i = 1; i <= this.pdf.numPages; i++) {
-            const canvas = await this.renderPage(i);
+            const canvas = await this.renderPage(i, 3.0);  // Higher scale for better OMR
             renderedPages.push(canvas);
         }
-
         this.pages = renderedPages;
 
+        // Run optical music recognition
+        if (onProgress) onProgress('Running music recognition...');
+        const score = await recognizePages(renderedPages, onProgress);
+
+        // Also render display-size pages
+        const displayPages = [];
+        for (let i = 1; i <= this.pdf.numPages; i++) {
+            const canvas = await this.renderPage(i, 2.0);
+            displayPages.push(canvas);
+        }
+
         return {
-            type: 'pdf-rendered',
-            pages: renderedPages,
+            type: score ? 'omr-score' : 'pdf-rendered',
+            score,
+            pages: displayPages,
             numPages: this.pdf.numPages,
-            text: textContent,
             metadata: this.metadata
         };
     }

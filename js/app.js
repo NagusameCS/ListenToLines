@@ -204,17 +204,23 @@ class App {
 
     async handlePDF(buffer) {
         this.showLoading('Processing PDF...');
-        const result = await this.pdfHandler.load(buffer);
+        const result = await this.pdfHandler.load(buffer, (msg) => this.showLoading(msg));
 
         if (result.type === 'musicxml') {
             this.showLoading('Parsing embedded MusicXML...');
             this.score = await parseMusicXML(result.data);
             this.showLoading('Loading instruments...');
             await this.preparePlayback();
+        } else if (result.type === 'omr-score' && result.score) {
+            // OMR succeeded -- set score and show player with PDF preview
+            this.score = result.score;
+            this.showLoading('Loading instruments...');
+            await this.preparePlayback();
+            this.showPDFPages(result.pages);
         } else {
-            // Show PDF preview and auto-detect if it has machine-readable music notation
+            // OMR found nothing recognizable -- show pages with a notice
             this.hideLoading();
-            this.showPDFPreview(result);
+            this.showPDFPreviewNoScore(result);
         }
     }
 
@@ -252,7 +258,23 @@ class App {
 
     // ── PDF Preview ──
 
-    showPDFPreview(result) {
+    showPDFPages(pages) {
+        // Show rendered pages below the player controls
+        if (!pages || pages.length === 0) return;
+        this.pdfPreview.classList.remove('hidden');
+        this.pdfPreview.innerHTML = '';
+
+        for (const canvas of pages) {
+            const wrapper = document.createElement('div');
+            wrapper.className = 'pdf-page';
+            canvas.style.width = '100%';
+            canvas.style.height = 'auto';
+            wrapper.appendChild(canvas);
+            this.pdfPreview.appendChild(wrapper);
+        }
+    }
+
+    showPDFPreviewNoScore(result) {
         this.uploadSection.classList.add('hidden');
         this.playerSection.classList.remove('hidden');
         this.pdfPreview.classList.remove('hidden');
@@ -260,15 +282,13 @@ class App {
 
         this.scoreTitle.textContent = this.fileName;
         this.scoreComposer.textContent = '';
-        this.scoreInfo.textContent = `${result.numPages} page${result.numPages !== 1 ? 's' : ''} -- PDF sheet music preview`;
+        this.scoreInfo.textContent = `${result.numPages} page${result.numPages !== 1 ? 's' : ''} -- no notation detected`;
 
-        // Disable playback controls (no parseable music data)
         this.playBtn.disabled = true;
         this.pauseBtn.disabled = true;
         this.stopBtn.disabled = true;
         this.exportBtn.disabled = true;
 
-        // Show info message
         const notice = document.createElement('div');
         notice.className = 'pdf-notice';
         notice.innerHTML = `
@@ -277,11 +297,10 @@ class App {
                 <line x1="12" y1="8" x2="12" y2="12"></line>
                 <line x1="12" y1="16" x2="12.01" y2="16"></line>
             </svg>
-            <span>This PDF contains sheet music as images. For playback, use MusicXML (.xml, .musicxml, .mxl) or MIDI (.mid) formats. Most notation software (MuseScore, Finale, Sibelius) can export to these formats.</span>
+            <span>Could not detect readable notation in this PDF. For best results use clean, high-contrast printed sheet music. Handwritten or low-resolution scans may not be recognized.</span>
         `;
         this.pdfPreview.appendChild(notice);
 
-        // Render pages
         for (const canvas of result.pages) {
             const wrapper = document.createElement('div');
             wrapper.className = 'pdf-page';
@@ -297,7 +316,7 @@ class App {
     showPlayer() {
         this.uploadSection.classList.add('hidden');
         this.playerSection.classList.remove('hidden');
-        this.pdfPreview.classList.add('hidden');
+        // Don't hide pdfPreview here -- it may have been populated by showPDFPages
 
         this.playBtn.disabled = false;
         this.pauseBtn.disabled = false;
@@ -457,6 +476,7 @@ class App {
 
         this.playerSection.classList.add('hidden');
         this.pdfPreview.classList.add('hidden');
+        this.pdfPreview.innerHTML = '';
         this.uploadSection.classList.remove('hidden');
 
         this.fileInput.value = '';
